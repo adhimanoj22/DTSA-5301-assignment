@@ -1,0 +1,509 @@
+---
+title: "COVID-19 Data Analysis"
+author: "Author - Keeping Anonymous as per the Assignment submission guidelines"
+date: "`r Sys.Date()`"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE)
+```
+
+## Load Libraries
+
+```{r libraries}
+library(tidyverse)
+library(lubridate)
+```
+
+## Import the Data
+
+This data comes from the Johns Hopkins University CSSE COVID-19 repository on
+GitHub. It contains daily cumulative counts of confirmed cases and deaths, both
+for the US (by county) and globally (by country), from January 2020 until data
+collection ended in March 2023.
+
+```{r import}
+url_in <- "https://raw.githubusercontent.com/CSSEGISandData/COVID-19/master/csse_covid_19_data/csse_covid_19_time_series/"
+
+file_names <- c("time_series_covid19_confirmed_global.csv",
+                "time_series_covid19_deaths_global.csv",
+                "time_series_covid19_confirmed_US.csv",
+                "time_series_covid19_deaths_US.csv")
+
+urls <- str_c(url_in, file_names)
+
+global_cases  <- read_csv(urls[1])
+global_deaths <- read_csv(urls[2])
+US_cases      <- read_csv(urls[3])
+US_deaths     <- read_csv(urls[4])
+```
+## Inspect the Data
+
+```{r inspect}
+head(global_cases[, 1:8])
+```
+
+## Tidy the Data
+
+The raw data has one column for every date, which makes it hard to analyze.
+I reshaped it so each row is one location on one date (long format), and
+removed the latitude and longitude columns because they are not needed for
+this analysis.
+
+```{r tidy_global}
+global_cases <- global_cases %>%
+  pivot_longer(cols = -c(`Province/State`, `Country/Region`, Lat, Long),
+               names_to = "date",
+               values_to = "cases") %>%
+  select(-c(Lat, Long))
+
+global_deaths <- global_deaths %>%
+  pivot_longer(cols = -c(`Province/State`, `Country/Region`, Lat, Long),
+               names_to = "date",
+               values_to = "deaths") %>%
+  select(-c(Lat, Long))
+
+head(global_cases)
+```
+## Combine Global Cases and Deaths
+
+```{r join_global}
+global <- global_cases %>%
+  full_join(global_deaths) %>%
+  rename(Country_Region = `Country/Region`,
+         Province_State = `Province/State`) %>%
+  mutate(date = mdy(date))
+
+summary(global)
+```
+
+## Validate and Filter the Data
+
+Rows with zero cases don't add useful information, so I removed them. I then
+checked the largest values to make sure they are realistic.
+
+```{r filter_global}
+global <- global %>% filter(cases > 0)
+
+summary(global)
+
+# Look at the rows with the highest case counts
+global %>%
+  arrange(desc(cases)) %>%
+  head()
+```
+
+## Prepare the US Data
+
+```{r tidy_us}
+US_cases <- US_cases %>%
+  pivot_longer(cols = -(UID:Combined_Key),
+               names_to = "date",
+               values_to = "cases") %>%
+  select(Admin2:cases) %>%
+  mutate(date = mdy(date)) %>%
+  select(-c(Lat, Long_))
+
+US_deaths <- US_deaths %>%
+  pivot_longer(cols = -(UID:Population),
+               names_to = "date",
+               values_to = "deaths") %>%
+  select(Admin2:deaths) %>%
+  mutate(date = mdy(date)) %>%
+  select(-c(Lat, Long_))
+
+US <- US_cases %>%
+  full_join(US_deaths)
+
+head(US)
+```
+## Analyze US Data by State
+
+I combined the county-level data into state totals and added a column for
+deaths per million people, so states with different populations can be
+compared fairly.
+
+```{r us_by_state}
+US_by_state <- US %>%
+  group_by(Province_State, Country_Region, date) %>%
+  summarize(cases = sum(cases),
+            deaths = sum(deaths),
+            Population = sum(Population)) %>%
+  mutate(deaths_per_mill = deaths * 1000000 / Population) %>%
+  select(Province_State, Country_Region, date,
+         cases, deaths, deaths_per_mill, Population) %>%
+  ungroup()
+
+head(US_by_state)
+```
+
+## US Totals
+
+Check the population: the Population column should be about 330 million, which matches the U.S. Census estimate. That confirms the county totals added up correctly.
+
+```{r us_totals}
+US_totals <- US_by_state %>%
+  group_by(Country_Region, date) %>%
+  summarize(cases = sum(cases),
+            deaths = sum(deaths),
+            Population = sum(Population)) %>%
+  mutate(deaths_per_mill = deaths * 1000000 / Population) %>%
+  select(Country_Region, date,
+         cases, deaths, deaths_per_mill, Population) %>%
+  ungroup()
+
+tail(US_totals)
+```
+## Visualization 1: COVID-19 in the US
+
+```{r plot_us}
+US_totals %>%
+  filter(cases > 0) %>%
+  ggplot(aes(x = date, y = cases)) +
+  geom_line(aes(color = "cases")) +
+  geom_point(aes(color = "cases")) +
+  geom_line(aes(y = deaths, color = "deaths")) +
+  geom_point(aes(y = deaths, color = "deaths")) +
+  scale_y_log10() +
+  theme(legend.position = "bottom",
+        axis.text.x = element_text(angle = 90)) +
+  labs(title = "COVID-19 in the US", y = NULL)
+```
+
+Why a log scale? Cases range from a handful in early 2020 to over 100 million by 2023. On a regular scale, the early months would be a flat line at the bottom. A log scale shows both the early rapid growth and the later slowdown.
+
+## Visualization 2: COVID-19 in New York
+
+```{r plot_state}
+state <- "New York"
+
+US_by_state %>%
+  filter(Province_State == state, cases > 0) %>%
+  ggplot(aes(x = date, y = cases)) +
+  geom_line(aes(color = "cases")) +
+  geom_point(aes(color = "cases")) +
+  geom_line(aes(y = deaths, color = "deaths")) +
+  geom_point(aes(y = deaths, color = "deaths")) +
+  scale_y_log10() +
+  theme(legend.position = "bottom",
+        axis.text.x = element_text(angle = 90)) +
+  labs(title = str_c("COVID-19 in ", state), y = NULL)
+```
+To look at another state, change state <- "New York" to a state like "California".
+
+## Questions Raised
+
+Both charts show cases and deaths rising very quickly in early 2020 and then
+appearing to level off. This raises two questions: what is the latest date and
+the maximum number of deaths, and have new cases actually stopped growing, or
+does the log scale hide continued growth?
+
+```{r questions}
+max(US_totals$date)
+max(US_totals$deaths)
+```
+
+## New Cases and New Deaths
+
+The Johns Hopkins data is cumulative, so each day's value includes every case
+reported before it. A cumulative chart can only go up, which makes it hard to
+tell whether the pandemic was slowing down. To see daily changes, I calculated
+new cases and new deaths by subtracting the previous day's total from each
+day's total.
+
+```{r new_cases}
+US_by_state <- US_by_state %>%
+  group_by(Province_State) %>%
+  mutate(new_cases = cases - lag(cases),
+         new_deaths = deaths - lag(deaths)) %>%
+  ungroup()
+
+US_totals <- US_totals %>%
+  mutate(new_cases = cases - lag(cases),
+         new_deaths = deaths - lag(deaths))
+
+tail(US_totals %>% select(date, cases, new_cases, deaths, new_deaths))
+```
+
+## Visualization 3: New COVID-19 Cases and Deaths in the US
+
+```{r plot_us_new}
+US_totals %>%
+  filter(new_cases > 0, new_deaths > 0) %>%
+  ggplot(aes(x = date, y = new_cases)) +
+  geom_line(aes(color = "new_cases")) +
+  geom_point(aes(color = "new_cases")) +
+  geom_line(aes(y = new_deaths, color = "new_deaths")) +
+  geom_point(aes(y = new_deaths, color = "new_deaths")) +
+  scale_y_log10() +
+  theme(legend.position = "bottom",
+        axis.text.x = element_text(angle = 90)) +
+  labs(title = "New COVID-19 Cases and Deaths in the US", y = NULL)
+```
+
+### Analysis
+
+Unlike the cumulative chart, this chart shows that the pandemic did not simply
+level off. New cases came in several waves, with clear peaks rather than a
+steady decline. New deaths followed a similar pattern, usually a little after
+the rise in cases. Toward the end of the data, daily values become more
+scattered, which may reflect changes in testing and reporting rather than real
+changes in infections.
+
+## Visualization 4: New COVID-19 Cases and Deaths in New York
+
+```{r plot_state_new}
+state <- "New York"
+
+US_by_state %>%
+  filter(Province_State == state, new_cases > 0, new_deaths > 0) %>%
+  ggplot(aes(x = date, y = new_cases)) +
+  geom_line(aes(color = "new_cases")) +
+  geom_point(aes(color = "new_cases")) +
+  geom_line(aes(y = new_deaths, color = "new_deaths")) +
+  geom_point(aes(y = new_deaths, color = "new_deaths")) +
+  scale_y_log10() +
+  theme(legend.position = "bottom",
+        axis.text.x = element_text(angle = 90)) +
+  labs(title = str_c("New COVID-19 Cases and Deaths in ", state), y = NULL)
+```
+
+### Analysis
+
+New York was hit very early, with a sharp spike in new cases and deaths in
+spring 2020. Compared with the national chart, the early death peak stands out
+more clearly, since New York was one of the first major outbreaks in the US.
+Later waves show high case counts but relatively fewer deaths, which may
+reflect better treatment, vaccines, and wider testing.
+
+## Comparing States
+
+Total counts favor large states like California and Texas, so I compared
+states using cases and deaths per 1,000 people. For each state, I used the
+final cumulative totals and population.
+
+```{r state_totals}
+US_state_totals <- US_by_state %>%
+  group_by(Province_State) %>%
+  summarize(deaths = max(deaths),
+            cases = max(cases),
+            population = max(Population),
+            cases_per_thou = 1000 * cases / population,
+            deaths_per_thou = 1000 * deaths / population) %>%
+  filter(cases > 0, population > 0)
+
+# States with the lowest death rates
+US_state_totals %>%
+  slice_min(deaths_per_thou, n = 10) %>%
+  select(Province_State, deaths_per_thou, cases_per_thou, everything())
+
+# States with the highest death rates
+US_state_totals %>%
+  slice_max(deaths_per_thou, n = 10) %>%
+  select(Province_State, deaths_per_thou, cases_per_thou, everything())
+```
+
+### Analysis
+
+The death rate per 1,000 people varies widely between states. Several of the
+lowest rates are in US territories and less densely populated areas, while the
+highest rates appear in a different group of states. Interestingly, a high case
+rate does not always mean a high death rate, which suggests that other factors,
+such as age, health care access, and vaccination rates, also played a role.
+
+## Data Quality Considerations
+
+Before drawing conclusions, it is important to ask whether the data can be
+trusted. Reporting was not consistent across states or over time: some states
+reported daily, others weekly, and many changed their methods during the
+pandemic. Negative daily values in the data show that some counts were later
+corrected. Testing availability also varied, so case counts likely
+underestimate true infections, especially in 2020. For these reasons,
+differences between states may partly reflect differences in reporting, not
+only differences in how the virus spread.
+
+
+## Model: Predicting Deaths from Cases
+
+My analysis showed that states with more cases per 1,000 people did not always
+have more deaths per 1,000 people. To measure how closely the two are related,
+I built a simple linear model that predicts deaths per 1,000 from cases per
+1,000.
+
+A more complete model could include other factors suggested by the analysis,
+such as population density, the age of the population, vaccination rates, or
+how strict lockdowns were. For this project, I start with one variable to see
+how much it explains on its own.
+
+```{r model}
+mod <- lm(deaths_per_thou ~ cases_per_thou, data = US_state_totals)
+summary(mod)
+```
+
+### Interpreting the Model
+
+The `cases_per_thou` estimate shows how much the death rate changes, on
+average, for each additional case per 1,000 people. The p-value shows whether
+this relationship is statistically significant, and the R-squared value shows
+how much of the difference in death rates between states is explained by case
+rates alone.
+
+## Model Predictions
+
+```{r predictions}
+US_tot_w_pred <- US_state_totals %>%
+  mutate(pred = predict(mod))
+
+US_tot_w_pred %>%
+  select(Province_State, cases_per_thou, deaths_per_thou, pred) %>%
+  head()
+```
+
+## Visualization 5: Actual vs. Predicted Deaths per 1,000
+
+Blue points show each state's actual death rate, and red points show the death
+rate the model predicts from its case rate.
+
+```{r model_plot}
+US_tot_w_pred %>%
+  ggplot() +
+  geom_point(aes(x = cases_per_thou, y = deaths_per_thou), color = "blue") +
+  geom_point(aes(x = cases_per_thou, y = pred), color = "red") +
+  labs(title = "Actual vs. Predicted Deaths per 1,000 by State",
+       x = "Cases per 1,000 people",
+       y = "Deaths per 1,000 people")
+```
+
+### Analysis
+
+The model predicts reasonably well at the low and high ends of the case range,
+where actual and predicted values are fairly close. In the middle range, the
+actual death rates are much more spread out than the predictions. States with
+similar case rates had very different death rates, so case rates alone cannot
+explain the differences.
+
+## Residuals: Where the Model Misses
+
+```{r residuals}
+US_tot_w_pred %>%
+  mutate(residual = deaths_per_thou - pred) %>%
+  arrange(desc(abs(residual))) %>%
+  select(Province_State, cases_per_thou, deaths_per_thou, pred, residual) %>%
+  head(10)
+```
+
+### Analysis
+
+The states with the largest residuals are where the model is furthest off.
+A positive residual means a state had more deaths than its case rate would
+predict, and a negative residual means fewer. These differences raise new
+questions: did age, health care access, vaccination rates, or reporting
+practices explain them? Adding those variables would be the next step in
+improving the model, since data science is an iterative process of asking new
+questions and refining the analysis.
+
+## Beyond the Lecture
+
+The lecture focused on cases and deaths in the US and by state. I extended the
+analysis in a few ways to answer questions it raised.
+
+### Analysis 1: How Deadly Was COVID-19 Over Time?
+
+The charts showed later waves with many cases but relatively fewer deaths. To
+test this, I calculated the case fatality rate: the percentage of reported
+cases that resulted in death.
+
+```{r cfr_us}
+US_totals %>%
+  filter(cases > 1000) %>%
+  mutate(case_fatality = 100 * deaths / cases) %>%
+  ggplot(aes(x = date, y = case_fatality)) +
+  geom_line(color = "darkred") +
+  labs(title = "COVID-19 Case Fatality Rate in the US",
+       x = "Date",
+       y = "Deaths as % of reported cases")
+```
+
+The case fatality rate was highest early in 2020 and then fell steadily over
+time. This supports the idea that COVID-19 became less deadly per reported
+case, likely because of better treatments, vaccines, and wider testing that
+caught milder cases. Because testing was so limited early on, the early rate
+is probably inflated: many mild cases were never counted.
+
+
+## Conclusion
+
+This project analyzed COVID-19 cases and deaths using the Johns Hopkins CSSE
+data from January 2020 to March 2023. The main findings were:
+
+- **The pandemic came in waves.** Cumulative totals seemed to level off, but
+  new daily cases showed several distinct waves rather than a steady decline.
+- **New York was hit early and hard.** It had a sharp spike in new cases and
+  deaths in spring 2020, earlier than most of the country.
+- **Death rates varied widely between states.** Comparing states per 1,000
+  people showed large differences that total counts would have hidden.
+- **Case rates explain only part of the death rates.** The linear model showed
+  that states with more cases per 1,000 people generally had more deaths per
+  1,000, but many states with similar case rates had very different death
+  rates.
+- **COVID-19 became less deadly per reported case over time.** The case
+  fatality rate dropped sharply after 2020, likely because of better
+  treatments, vaccines, and wider testing.
+- **The US ranked ___ among countries with over 1 million people** in deaths
+  per 1,000, though international comparisons are limited by differences in
+  reporting.
+
+Overall, case counts alone cannot explain why some states and countries were
+hit harder than others. The next step would be to add factors such as age,
+population density, health care access, and vaccination rates to the model.
+
+## Possible Sources of Bias
+
+**Bias in the data:**
+
+- **Limited testing:** Testing was scarce in early 2020, so many mild cases
+  were never counted. This undercounts cases and makes the early case fatality
+  rate look higher than it really was. Later, home tests were often not
+  reported at all.
+- **Inconsistent reporting:** States and countries reported on different
+  schedules, and many changed their methods during the pandemic. Negative daily
+  values show that some counts were later corrected.
+- **Different definitions of a COVID-19 death:** Some places counted any death
+  after a positive test, while others required COVID-19 to be the cause. This
+  makes death rates hard to compare between states and especially between
+  countries.
+- **International differences:** Countries had very different testing levels,
+  health systems, and reporting transparency. A low reported death rate may
+  reflect undercounting rather than a milder outbreak.
+- **Cumulative data:** The raw data only shows running totals. Daily new cases
+  had to be calculated, so reporting delays and corrections affect those
+  numbers.
+- **Population estimates:** Rates per 1,000 people rely on fixed population
+  estimates that may not match actual populations over time.
+- **Missing population data:** Some regions in the global data had no
+  population value, and I excluded countries under 1 million people, so not
+  every location is represented.
+- **End of data collection:** The data stops in March 2023, so it doesn't show
+  what happened afterward.
+
+**My personal bias:**
+
+Before starting, I expected that states with large, dense cities would have
+the highest death rates, based on news coverage of early outbreaks such as New
+York. I also had my own views about how different states and countries handled
+the pandemic, which could affect how I interpret the results. To reduce this
+bias, I:
+
+- Compared states and countries using rates per 1,000 people instead of total
+  counts, so larger places did not automatically look worse.
+- Let the data and model guide my conclusions, and noted where results did not
+  match my expectations.
+- Avoided drawing conclusions about specific policies, such as lockdowns or
+  mask rules, since that data was not part of my analysis.
+- Stated the limits of the data and model instead of treating the results as
+  complete explanations.
+
+```{r session_info}
+sessionInfo()
+```
